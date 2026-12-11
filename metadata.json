@@ -1,0 +1,8 @@
+{
+  "name": "Habits",
+  "description": "Build Better Everyday Habits — A mobile-first habit tracker, daily routine planner, to-do list, reminders, calendar, and progress reports app.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

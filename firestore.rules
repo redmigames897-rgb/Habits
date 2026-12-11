@@ -1,0 +1,311 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny everything unless explicitly permitted
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Global Helpers ---
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'mdfarhanjoy900@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function hasParentUser(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId)) ||
+        existsAfter(/databases/$(database)/documents/users/$(userId));
+    }
+
+    function isValidDateArray(arr) {
+      return arr is list &&
+        arr.size() <= 3660 &&
+        (arr.size() == 0 || (arr[0] is string && arr[0].size() == 10 && arr[0].matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')));
+    }
+
+    // --- Validation Blueprints ---
+    function isValidUserProfile(data, userId) {
+      return data.uid is string &&
+        data.uid == userId &&
+        data.uid.size() >= 1 &&
+        data.uid.size() <= 128 &&
+        data.profileName is string &&
+        data.profileName.size() >= 1 &&
+        data.profileName.size() <= 80 &&
+        data.focusGoal is string &&
+        data.focusGoal.size() <= 240 &&
+        data.dailyTarget is int &&
+        data.dailyTarget >= 1 &&
+        data.dailyTarget <= 20 &&
+        data.avatarColor is string &&
+        data.avatarColor.size() >= 4 &&
+        data.avatarColor.size() <= 20 &&
+        data.avatarColor.matches('^#[0-9a-fA-F]{6}$') &&
+        data.theme is string &&
+        data.theme in ['light', 'dark'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidHabit(data, userId) {
+      return data.ownerId is string &&
+        data.ownerId == userId &&
+        data.ownerId.size() >= 1 &&
+        data.ownerId.size() <= 128 &&
+        data.title is string &&
+        data.title.size() >= 1 &&
+        data.title.size() <= 140 &&
+        data.category is string &&
+        data.category.size() >= 1 &&
+        data.category.size() <= 60 &&
+        data.frequency is string &&
+        data.frequency in ['daily', 'weekdays', 'weekends'] &&
+        isValidDateArray(data.completedDates) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidRoutineBlock(data, userId) {
+      return data.ownerId is string &&
+        data.ownerId == userId &&
+        data.ownerId.size() >= 1 &&
+        data.ownerId.size() <= 128 &&
+        data.title is string &&
+        data.title.size() >= 1 &&
+        data.title.size() <= 140 &&
+        data.time is string &&
+        data.time.size() == 5 &&
+        data.time.matches('^[0-2][0-9]:[0-5][0-9]$') &&
+        data.durationMinutes is int &&
+        data.durationMinutes >= 5 &&
+        data.durationMinutes <= 360 &&
+        data.period is string &&
+        data.period in ['morning', 'afternoon', 'evening'] &&
+        data.notes is string &&
+        data.notes.size() <= 300 &&
+        isValidDateArray(data.completedDates) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTodo(data, userId) {
+      return data.ownerId is string &&
+        data.ownerId == userId &&
+        data.ownerId.size() >= 1 &&
+        data.ownerId.size() <= 128 &&
+        data.title is string &&
+        data.title.size() >= 1 &&
+        data.title.size() <= 160 &&
+        data.priority is string &&
+        data.priority in ['high', 'medium', 'low'] &&
+        data.dueDate is string &&
+        data.dueDate.size() == 10 &&
+        data.dueDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.category is string &&
+        data.category.size() >= 1 &&
+        data.category.size() <= 60 &&
+        data.completed is bool &&
+        (!('completedAt' in data) || (data.completedAt is string && data.completedAt.size() <= 64)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidReminder(data, userId) {
+      return data.ownerId is string &&
+        data.ownerId == userId &&
+        data.ownerId.size() >= 1 &&
+        data.ownerId.size() <= 128 &&
+        data.title is string &&
+        data.title.size() >= 1 &&
+        data.title.size() <= 140 &&
+        data.dateTime is string &&
+        data.dateTime.size() == 16 &&
+        data.dateTime.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-2][0-9]:[0-5][0-9]$') &&
+        data.repeat is string &&
+        data.repeat in ['none', 'daily', 'weekly'] &&
+        data.enabled is bool &&
+        data.notes is string &&
+        data.notes.size() <= 300 &&
+        (!('lastTriggeredAt' in data) || (data.lastTriggeredAt is string && data.lastTriggeredAt.size() <= 64)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin() || (isSignedIn() && existing().uid == request.auth.uid);
+
+      allow create: if isVerifiedUser() &&
+        isValidId(userId) &&
+        (isOwner(userId) || isAdmin()) &&
+        incoming().keys().hasAll(['uid', 'profileName', 'focusGoal', 'dailyTarget', 'avatarColor', 'theme', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['uid', 'profileName', 'focusGoal', 'dailyTarget', 'avatarColor', 'theme', 'createdAt', 'updatedAt']) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['profileName', 'focusGoal', 'dailyTarget', 'avatarColor', 'theme', 'updatedAt']))
+        );
+
+      allow delete: if isVerifiedUser() && isValidId(userId) && (isOwner(userId) || isAdmin());
+
+      match /habits/{habitId} {
+        allow get: if isValidId(userId) && isValidId(habitId) && (isOwner(userId) || isAdmin());
+        allow list: if isAdmin() || (isOwner(userId) && existing().ownerId == request.auth.uid);
+
+        allow create: if isVerifiedUser() &&
+          isValidId(userId) &&
+          isValidId(habitId) &&
+          (isOwner(userId) || isAdmin()) &&
+          incoming().keys().hasAll(['ownerId', 'title', 'category', 'frequency', 'completedDates', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['ownerId', 'title', 'category', 'frequency', 'completedDates', 'createdAt', 'updatedAt']) &&
+          isValidHabit(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          hasParentUser(userId);
+
+        allow update: if isVerifiedUser() &&
+          isValidId(userId) &&
+          isValidId(habitId) &&
+          isValidHabit(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            isAdmin() ||
+            (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'frequency', 'completedDates', 'updatedAt']))
+          );
+
+        allow delete: if isVerifiedUser() && isValidId(userId) && isValidId(habitId) && (isOwner(userId) || isAdmin());
+      }
+
+      match /routine/{blockId} {
+        allow get: if isValidId(userId) && isValidId(blockId) && (isOwner(userId) || isAdmin());
+        allow list: if isAdmin() || (isOwner(userId) && existing().ownerId == request.auth.uid);
+
+        allow create: if isVerifiedUser() &&
+          isValidId(userId) &&
+          isValidId(blockId) &&
+          (isOwner(userId) || isAdmin()) &&
+          incoming().keys().hasAll(['ownerId', 'title', 'time', 'durationMinutes', 'period', 'notes', 'completedDates', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['ownerId', 'title', 'time', 'durationMinutes', 'period', 'notes', 'completedDates', 'createdAt', 'updatedAt']) &&
+          isValidRoutineBlock(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          hasParentUser(userId);
+
+        allow update: if isVerifiedUser() &&
+          isValidId(userId) &&
+          isValidId(blockId) &&
+          isValidRoutineBlock(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            isAdmin() ||
+            (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'time', 'durationMinutes', 'period', 'notes', 'completedDates', 'updatedAt']))
+          );
+
+        allow delete: if isVerifiedUser() && isValidId(userId) && isValidId(blockId) && (isOwner(userId) || isAdmin());
+      }
+
+      match /todos/{todoId} {
+        allow get: if isValidId(userId) && isValidId(todoId) && (isOwner(userId) || isAdmin());
+        allow list: if isAdmin() || (isOwner(userId) && existing().ownerId == request.auth.uid);
+
+        allow create: if isVerifiedUser() &&
+          isValidId(userId) &&
+          isValidId(todoId) &&
+          (isOwner(userId) || isAdmin()) &&
+          incoming().keys().hasAll(['ownerId', 'title', 'priority', 'dueDate', 'category', 'completed', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['ownerId', 'title', 'priority', 'dueDate', 'category', 'completed', 'completedAt', 'createdAt', 'updatedAt']) &&
+          isValidTodo(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          hasParentUser(userId);
+
+        allow update: if isVerifiedUser() &&
+          isValidId(userId) &&
+          isValidId(todoId) &&
+          isValidTodo(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            isAdmin() ||
+            (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'priority', 'dueDate', 'category', 'completed', 'completedAt', 'updatedAt']))
+          );
+
+        allow delete: if isVerifiedUser() && isValidId(userId) && isValidId(todoId) && (isOwner(userId) || isAdmin());
+      }
+
+      match /reminders/{reminderId} {
+        allow get: if isValidId(userId) && isValidId(reminderId) && (isOwner(userId) || isAdmin());
+        allow list: if isAdmin() || (isOwner(userId) && existing().ownerId == request.auth.uid);
+
+        allow create: if isVerifiedUser() &&
+          isValidId(userId) &&
+          isValidId(reminderId) &&
+          (isOwner(userId) || isAdmin()) &&
+          incoming().keys().hasAll(['ownerId', 'title', 'dateTime', 'repeat', 'enabled', 'notes', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['ownerId', 'title', 'dateTime', 'repeat', 'enabled', 'notes', 'lastTriggeredAt', 'createdAt', 'updatedAt']) &&
+          isValidReminder(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          hasParentUser(userId);
+
+        allow update: if isVerifiedUser() &&
+          isValidId(userId) &&
+          isValidId(reminderId) &&
+          isValidReminder(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            isAdmin() ||
+            (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'dateTime', 'repeat', 'enabled', 'notes', 'lastTriggeredAt', 'updatedAt']))
+          );
+
+        allow delete: if isVerifiedUser() && isValidId(userId) && isValidId(reminderId) && (isOwner(userId) || isAdmin());
+      }
+    }
+  }
+}
